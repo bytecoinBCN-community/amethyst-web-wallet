@@ -43,9 +43,13 @@ Phones pause web apps in the background: scanning runs only while the app is ope
 - A 6-digit PIN does not resist an offline attack on a copied browser profile. It protects against casual access to an unlocked device, not against malware. Use a longer PIN for larger amounts.
 - **Backup file** (`.amwbackup`, [format](docs/amwbackup-format.md)): mnemonic, creation date, address count and, when the wallet is synced, its state at a block 10 below the top (balance, unspent outputs, history, the date of the first payment). It is encrypted with a separate password (at least 10 characters): AES-256-GCM, key from PBKDF2-HMAC-SHA256 with 600,000 iterations. Restoring from it scans only from the first payment (or from the backup date if there were none), seconds instead of hours from the mnemonic. Wallets imported with a BIP39 passphrase cannot be saved this way, because walletd does not return the passphrase.
 - The wallet cache (balance and history, no spend keys) is not encrypted.
+- **Auto-lock** after 5 minutes without a tap or key press (1, 5, 15, 60 minutes or never, under *Security*); time in another app or with the screen off counts. While the wallet is still scanning, only the page is locked and scanning goes on; once synced, walletd closes the wallet and drops the keys from memory.
+- **PIN before every payment.** The confirmation step asks for the PIN again (or Face ID / fingerprint), so an unlocked phone in someone else's hands cannot pay. After three wrong PINs in a row each further try waits longer (up to a minute).
+- **Face ID / Touch ID / fingerprint / Windows Hello (optional).** A passkey of this site with the WebAuthn PRF extension releases a secret only after the device has checked the user; that secret (HKDF → AES-256-GCM) encrypts the PIN kept in this browser. No server is involved. The PIN keeps working; changing the PIN or forgetting the wallet turns this off. Needs a browser with PRF (for example Safari on iOS 18+, a recent Chrome on Android); without PRF, turning it on shows a message and the PIN is used.
+- **Phrase check.** A new wallet is saved only after three words of the phrase, at random positions, have been typed back.
 - Content-Security-Policy: scripts only from this site, no inline scripts; `unsafe-eval` is required by the Emscripten/embind glue.
 - The node you use sees your IP address and which blocks you ask for. Use your own node if that matters.
-- Not audited. Read the code; it is small: [`app.js`](app.js) (~900 lines), [`i18n.js`](i18n.js) and the patch.
+- Not audited. Read the code; it is small: [`app.js`](app.js) (~1300 lines), [`i18n.js`](i18n.js) and the patch.
 
 ## Verify the binaries
 
@@ -57,6 +61,8 @@ sha256sum build/out/*
 ```
 
 compare with [`SHA256SUMS`](SHA256SUMS) (the normal build, `legacy/` and the desktop import module). The script clones [bytecoinBCN-community/bytecoin](https://github.com/bytecoinBCN-community/bytecoin) at tag `v3.5.1`, applies `build/patches/*.patch`, and compiles in Docker (`emscripten/emsdk:3.1.64`, Boost 1.83 headers from `ubuntu:24.04`; the import module also uses SQLite 3.39.0, which emsdk downloads from sqlite.org and checks by hash). Needs git, Docker and internet access.
+
+The page shows its version at the bottom; [`build.txt`](build.txt) on the site says which version the site serves (an installed app that stays open offers to reload when the site is newer). `python3 tools/check-site.py https://<site>` downloads every site file, compares it with this repository and reports a wrong `.wasm` type or caching headers.
 
 ## Hosting
 
@@ -84,6 +90,8 @@ Any static HTTPS hosting works: the files in the repository root are the whole s
 | `build/` | Reproducible build: `build.sh`, `emcc_build.sh`, `patches/` |
 | `tools/serve.py` | Local server with an optional node proxy |
 | `tools/check-lang.py` | Checks that all language files have the same keys and placeholders |
+| `build.txt` | Version of the site (shown at the bottom of the page) |
+| `tools/check-site.py` | Compares a deployed site with this repository file by file |
 | `docs/amwbackup-format.md` | The backup file format |
 
 ## Limitations

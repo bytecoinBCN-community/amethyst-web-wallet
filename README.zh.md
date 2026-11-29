@@ -43,9 +43,13 @@
 - 6 位数字 PIN 无法抵御针对被复制的浏览器配置文件的离线攻击。它防的是他人随手使用已解锁的设备，而不是恶意软件。金额较大时请使用更长的 PIN。
 - **备份文件**（`.amwbackup`，[格式](docs/amwbackup-format.md)）：助记词、创建日期、地址数量，以及钱包已同步时它在距最高区块 10 个区块处的状态（余额、未花费输出、历史、第一笔付款的日期）。文件用单独的密码（至少 10 个字符）加密：AES-256-GCM，密钥由 PBKDF2-HMAC-SHA256 经 600,000 次迭代派生。用它恢复时只从第一笔付款开始扫描（若没有付款则从备份日期开始）：几秒钟，而用助记词需要几个小时。用助记词密码（BIP39 passphrase）导入的钱包无法这样保存，因为 walletd 不会返回该密码。
 - 钱包缓存（余额和历史，不含花费密钥）未加密。
+- **自动锁定**：5 分钟没有点按或按键即锁定（可在*安全*中选择 1、5、15、60 分钟或从不）；在其他应用中或屏幕关闭的时间也计算在内。钱包仍在扫描时只锁定页面，扫描继续；同步完成后，walletd 关闭钱包并从内存中清除密钥。
+- **每次付款前输入 PIN。** 确认步骤会再次要求 PIN（或面容 ID / 指纹），因此落入他人之手的已解锁手机无法付款。连续三次 PIN 错误后，每次再试都要等待更久（最长一分钟）。
+- **面容 ID / 触控 ID / 指纹 / Windows Hello（可选）。** 本网站带 WebAuthn PRF 扩展的通行密钥（passkey）只有在设备验证用户后才会释放一个秘密；该秘密（HKDF → AES-256-GCM）用于加密保存在此浏览器中的 PIN。不涉及任何服务器。PIN 仍然可用；更改 PIN 或删除钱包会关闭此功能。需要支持 PRF 的浏览器（例如 iOS 18+ 的 Safari、Android 上较新的 Chrome）；不支持 PRF 时，开启会显示提示并继续使用 PIN。
+- **核对短语。** 新钱包只有在重新输入短语中随机位置的三个单词后才会保存。
 - Content-Security-Policy：只允许本站脚本，不允许内联脚本；Emscripten/embind 胶水代码需要 `unsafe-eval`。
 - 您使用的节点能看到您的 IP 地址以及您请求了哪些区块。如果这很重要，请使用自己的节点。
-- 未经审计。请阅读代码，代码量不大：[`app.js`](app.js)（约 900 行）、[`i18n.js`](i18n.js) 和补丁。
+- 未经审计。请阅读代码，代码量不大：[`app.js`](app.js)（约 1300 行）、[`i18n.js`](i18n.js) 和补丁。
 
 ## 验证二进制文件
 
@@ -57,6 +61,8 @@ sha256sum build/out/*
 ```
 
 然后与 [`SHA256SUMS`](SHA256SUMS) 比对（常规版本、`legacy/` 和桌面导入模块）。脚本会克隆 [bytecoinBCN-community/bytecoin](https://github.com/bytecoinBCN-community/bytecoin) 的 `v3.5.1` 标签，应用 `build/patches/*.patch`，并在 Docker 中编译（`emscripten/emsdk:3.1.64`，Boost 1.83 头文件来自 `ubuntu:24.04`；导入模块还使用 SQLite 3.39.0，由 emsdk 从 sqlite.org 下载并按哈希校验）。需要 git、Docker 和网络连接。
+
+页面底部显示其版本；网站上的 [`build.txt`](build.txt) 说明网站当前提供哪个版本（长时间保持打开的已安装应用会在网站有新版本时提示重新加载）。`python3 tools/check-site.py https://<网站>` 会下载网站的每个文件并与本仓库比较，并报告错误的 `.wasm` 类型或缓存头。
 
 ## 托管
 
@@ -84,6 +90,8 @@ sha256sum build/out/*
 | `build/` | 可复现构建：`build.sh`、`emcc_build.sh`、`patches/` |
 | `tools/serve.py` | 带可选节点代理的本地服务器 |
 | `tools/check-lang.py` | 检查所有语言文件的键和占位符是否一致 |
+| `build.txt` | 网站版本（显示在页面底部） |
+| `tools/check-site.py` | 逐个文件比较已部署的网站与本仓库 |
 | `docs/amwbackup-format.md` | 备份文件格式 |
 
 ## 限制

@@ -43,9 +43,13 @@ Ponsel menjeda aplikasi web di latar belakang: pemindaian hanya berjalan selama 
 - PIN 6 digit tidak tahan terhadap serangan offline atas profil peramban yang disalin. PIN melindungi dari akses sembarangan ke perangkat yang tidak terkunci, bukan dari malware. Untuk jumlah yang lebih besar, gunakan PIN yang lebih panjang.
 - **Berkas cadangan** (`.amwbackup`, [format](docs/amwbackup-format.md)): frasa, tanggal pembuatan, jumlah alamat dan, jika dompet sudah tersinkron, statusnya di blok 10 di bawah puncak (saldo, output yang belum terpakai, riwayat, tanggal pembayaran pertama). Berkas dienkripsi dengan kata sandi terpisah (minimal 10 karakter): AES-256-GCM, kunci diturunkan dengan PBKDF2-HMAC-SHA256 dan 600.000 iterasi. Pemulihan darinya hanya memindai sejak pembayaran pertama (atau sejak tanggal cadangan jika belum ada pembayaran): beberapa detik, bukan berjam-jam dari frasa. Dompet yang diimpor dengan kata sandi frasa (BIP39 passphrase) tidak bisa disimpan dengan cara ini, karena walletd tidak mengembalikan kata sandi itu.
 - Cache dompet (saldo dan riwayat, tanpa kunci pembelanjaan) tidak dienkripsi.
+- **Kunci otomatis** setelah 5 menit tanpa sentuhan atau tombol (1, 5, 15, 60 menit atau tidak pernah, di *Keamanan*); waktu di aplikasi lain atau saat layar mati juga dihitung. Selama dompet masih memindai, hanya halaman yang dikunci dan pemindaian berlanjut; setelah sinkron, walletd menutup dompet dan menghapus kunci dari memori.
+- **PIN sebelum setiap pembayaran.** Langkah konfirmasi meminta PIN lagi (atau Face ID / sidik jari), sehingga ponsel yang tidak terkunci di tangan orang lain tidak bisa membayar. Setelah tiga PIN salah berturut-turut, setiap percobaan berikutnya menunggu lebih lama (hingga satu menit).
+- **Face ID / Touch ID / sidik jari / Windows Hello (opsional).** Kunci sandi (passkey) situs ini dengan ekstensi WebAuthn PRF melepaskan rahasia hanya setelah perangkat memverifikasi pengguna; rahasia itu (HKDF → AES-256-GCM) mengenkripsi PIN yang disimpan di browser ini. Tidak ada server yang terlibat. PIN tetap berfungsi; mengganti PIN atau melupakan dompet mematikan fitur ini. Perlu browser dengan PRF (misalnya Safari di iOS 18+, Chrome terbaru di Android); tanpa PRF, saat diaktifkan muncul pesan dan PIN yang dipakai.
+- **Pemeriksaan frasa.** Dompet baru disimpan hanya setelah tiga kata frasa pada posisi acak diketik ulang.
 - Content-Security-Policy: skrip hanya dari situs ini, tanpa skrip inline; `unsafe-eval` diperlukan oleh kode penghubung Emscripten/embind.
 - Node yang Anda pakai melihat alamat IP Anda dan blok mana yang Anda minta. Jika itu penting, gunakan node sendiri.
-- Belum diaudit. Baca kodenya, tidak banyak: [`app.js`](app.js) (~900 baris), [`i18n.js`](i18n.js) dan patch-nya.
+- Belum diaudit. Baca kodenya, tidak banyak: [`app.js`](app.js) (~1300 baris), [`i18n.js`](i18n.js) dan patch-nya.
 
 ## Memverifikasi berkas biner
 
@@ -57,6 +61,8 @@ sha256sum build/out/*
 ```
 
 lalu bandingkan dengan [`SHA256SUMS`](SHA256SUMS) (build normal, `legacy/` dan modul impor desktop). Skripnya mengkloning [bytecoinBCN-community/bytecoin](https://github.com/bytecoinBCN-community/bytecoin) pada tag `v3.5.1`, menerapkan `build/patches/*.patch`, dan mengompilasi di Docker (`emscripten/emsdk:3.1.64`, header Boost 1.83 dari `ubuntu:24.04`; modul impor juga memakai SQLite 3.39.0 yang diunduh emsdk dari sqlite.org dan diperiksa dengan hash). Membutuhkan git, Docker, dan akses internet.
+
+Halaman menampilkan versinya di bagian bawah; [`build.txt`](build.txt) di situs menyebutkan versi yang sedang disajikan situs (aplikasi terpasang yang lama terbuka menawarkan muat ulang bila situs punya versi lebih baru). `python3 tools/check-site.py https://<situs>` mengunduh setiap berkas situs, membandingkannya dengan repositori ini, dan melaporkan tipe `.wasm` atau header cache yang salah.
 
 ## Hosting
 
@@ -84,6 +90,8 @@ Hosting statis apa pun dengan HTTPS bisa dipakai: berkas di root repositori adal
 | `build/` | Build reproducible: `build.sh`, `emcc_build.sh`, `patches/` |
 | `tools/serve.py` | Server lokal dengan proxy node opsional |
 | `tools/check-lang.py` | Memeriksa bahwa semua berkas bahasa punya kunci dan penanda yang sama |
+| `build.txt` | Versi situs (ditampilkan di bagian bawah halaman) |
+| `tools/check-site.py` | Membandingkan situs yang terpasang dengan repositori ini berkas demi berkas |
 | `docs/amwbackup-format.md` | Format berkas cadangan |
 
 ## Keterbatasan

@@ -43,9 +43,13 @@ Los teléfonos pausan las aplicaciones web en segundo plano: el escaneo solo ava
 - Un PIN de 6 cifras no resiste un ataque sin conexión contra un perfil de navegador copiado. Protege frente al acceso casual a un dispositivo desbloqueado, no frente a software malicioso. Para cantidades mayores use un PIN más largo.
 - **Archivo de copia** (`.amwbackup`, [formato](docs/amwbackup-format.md)): frase, fecha de creación, número de direcciones y, si el monedero está sincronizado, su estado en un bloque 10 por debajo de la cima (saldo, salidas sin gastar, historial, fecha del primer pago). Está cifrado con una contraseña aparte (al menos 10 caracteres): AES-256-GCM, clave derivada con PBKDF2-HMAC-SHA256 y 600 000 iteraciones. Restaurar desde él escanea solo desde el primer pago (o desde la fecha de la copia si no hubo pagos): segundos en lugar de horas con la frase. Los monederos importados con una contraseña de la frase (BIP39 passphrase) no se pueden guardar así, porque walletd no devuelve esa contraseña.
 - La caché del monedero (saldo e historial, sin claves de gasto) no está cifrada.
+- **Bloqueo automático** tras 5 minutos sin tocar ni pulsar teclas (1, 5, 15, 60 minutos o nunca, en *Seguridad*); también cuenta el tiempo en otra aplicación o con la pantalla apagada. Mientras el monedero aún escanea, solo se bloquea la página y el escaneo continúa; una vez sincronizado, walletd cierra el monedero y borra las claves de la memoria.
+- **PIN antes de cada pago.** El paso de confirmación pide el PIN otra vez (o Face ID / huella), así un teléfono desbloqueado en otras manos no puede pagar. Tras tres PIN erróneos seguidos, cada intento siguiente espera más (hasta un minuto).
+- **Face ID / Touch ID / huella / Windows Hello (opcional).** Una llave de acceso (passkey) de este sitio con la extensión WebAuthn PRF libera un secreto solo después de que el dispositivo verifica al usuario; ese secreto (HKDF → AES-256-GCM) cifra el PIN guardado en este navegador. No interviene ningún servidor. El PIN sigue funcionando; cambiar el PIN u olvidar el monedero lo desactiva. Requiere un navegador con PRF (por ejemplo Safari en iOS 18+, un Chrome reciente en Android); sin PRF, al activarlo aparece un aviso y se usa el PIN.
+- **Comprobación de la frase.** Un monedero nuevo se guarda solo después de volver a escribir tres palabras de la frase en posiciones aleatorias.
 - Content-Security-Policy: scripts solo de este sitio, sin scripts en línea; `unsafe-eval` lo necesita el código de enlace de Emscripten/embind.
 - El nodo que use ve su dirección IP y qué bloques pide. Si eso importa, use su propio nodo.
-- Sin auditar. Lea el código, es poco: [`app.js`](app.js) (~900 líneas), [`i18n.js`](i18n.js) y el parche.
+- Sin auditar. Lea el código, es poco: [`app.js`](app.js) (~1300 líneas), [`i18n.js`](i18n.js) y el parche.
 
 ## Verificar los binarios
 
@@ -57,6 +61,8 @@ sha256sum build/out/*
 ```
 
 y compare con [`SHA256SUMS`](SHA256SUMS) (la compilación normal, `legacy/` y el módulo de importación de escritorio). El script clona [bytecoinBCN-community/bytecoin](https://github.com/bytecoinBCN-community/bytecoin) en la etiqueta `v3.5.1`, aplica `build/patches/*.patch` y compila en Docker (`emscripten/emsdk:3.1.64`, cabeceras de Boost 1.83 de `ubuntu:24.04`; el módulo de importación usa además SQLite 3.39.0, que emsdk descarga de sqlite.org y comprueba por hash). Requiere git, Docker y acceso a internet.
+
+La página muestra su versión abajo; [`build.txt`](build.txt) en el sitio indica qué versión sirve el sitio (una app instalada que queda abierta ofrece recargar cuando el sitio tiene una más nueva). `python3 tools/check-site.py https://<sitio>` descarga cada archivo del sitio, lo compara con este repositorio e informa de un tipo `.wasm` o cabeceras de caché incorrectos.
 
 ## Alojamiento
 
@@ -84,6 +90,8 @@ Sirve cualquier alojamiento estático con HTTPS: los archivos de la raíz del re
 | `build/` | Compilación reproducible: `build.sh`, `emcc_build.sh`, `patches/` |
 | `tools/serve.py` | Servidor local con proxy opcional al nodo |
 | `tools/check-lang.py` | Comprueba que todos los archivos de idioma tienen las mismas claves y marcadores |
+| `build.txt` | Versión del sitio (se muestra abajo en la página) |
+| `tools/check-site.py` | Compara un sitio publicado con este repositorio archivo por archivo |
 | `docs/amwbackup-format.md` | El formato del archivo de copia |
 
 ## Limitaciones

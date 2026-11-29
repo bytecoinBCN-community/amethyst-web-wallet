@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 const STORE_KEY = 'bcn-light-wallet-file';
 const MNEMONIC_PASSWORD_KEY = 'aww-has-mnemonic-password';  // only a flag, never the passphrase
 const ATOMIC = 1e8;
+const APP_VERSION = '25';  // = build.txt and the ?v= in index.html; the page offers a reload when the site has a newer one
 let worker, nextId = 1, pending = new Map(), pollTimer = null, startHeight = null;
 let nodeHeight = 0;  // the chosen node's height when the page started (see refresh)
 let activeNode = null;  // the node walletd syncs from
@@ -13,7 +14,7 @@ function log(text) {
   el.textContent += String(text).replace(/\x1b\[[0-9;]*m/g, '') + '\n';  // walletd colours its log with ANSI codes
   if (el.textContent.length > 40000) el.textContent = el.textContent.slice(-30000);
 }
-function show(id) { for (const s of ['setup', 'newwords', 'setpin', 'unlock', 'wallet']) $(s).classList.toggle('hidden', s !== id); }
+function show(id) { for (const s of ['setup', 'newwords', 'checkwords', 'setpin', 'unlock', 'wallet']) $(s).classList.toggle('hidden', s !== id); }
 function fmt(atomic) {
   const v = Number(atomic || 0) / ATOMIC;
   return v.toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 8 });
@@ -238,8 +239,52 @@ function showUnlock() {
   $('unlock-addr').textContent = localStorage.getItem(ADDR_KEY) || '';
   $('pin-unlock').value = '';
   $('unlock-msg').textContent = '';
+  $('unlock-note').classList.toggle('hidden', !softLocked);
+  renderBio();
   show('unlock');
   $('pin-unlock').focus();
+}
+
+// Wrong PINs: after the third one in a row each further try waits longer (5 s more each time, up to a minute).
+let wrongTries = 0, retryAt = 0;
+function userError(text) { const err = new Error(text); err.shown = true; return err; }
+function pinWait() { return Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)); }
+function pinWrong() {
+  wrongTries++;
+  if (wrongTries >= 3) retryAt = Date.now() + Math.min(60, 5 * (wrongTries - 2)) * 1000;
+}
+function pinError() { const err = new Error(t('pin.wrong')); err.code = WRONG_PIN; return err; }
+
+// Soft lock (auto-lock while scanning): walletd keeps the wallet open and goes on scanning, only the page is
+// locked; the PIN is checked against the in-memory digest. Once synced, it becomes a full lock (refresh).
+async function unlockWith(pin) {
+  const wait = pinWait();
+  if (wait) throw userError(t('pin.wait', { s: wait }));
+  if (closing) await closing;
+  if (softLocked && walletOpen) {
+    if (!(await pinMatches(pin))) { pinWrong(); throw pinError(); }
+    softLocked = false;
+    wrongTries = 0;
+    lastActivity = Date.now();
+    show('wallet');
+    refresh();
+    return;
+  }
+  try {
+    await rpc('ext_open_wallet', { wallet_file: localStorage.getItem(STORE_KEY), wallet_password: pin });
+  } catch (err) {
+    if (err.code === WRONG_PIN) pinWrong();
+    throw err;
+  }
+  wrongTries = 0;
+  await rememberPin(pin);
+  openWallet();
+  keepStorage();
+}
+// err.shown: the message is already a translated text for the user (see userError)
+function unlockError(err) {
+  $('unlock-msg').textContent = err.code === WRONG_PIN ? t('pin.wrong') : err.shown ? err.message
+    : t('unlock.failed', { error: err.message });
 }
 $('btn-unlock').onclick = async () => {
   const pin = $('pin-unlock').value;
@@ -247,18 +292,26 @@ $('btn-unlock').onclick = async () => {
   $('btn-unlock').disabled = true;
   $('unlock-msg').textContent = '';
   try {
-    await rpc('ext_open_wallet', { wallet_file: localStorage.getItem(STORE_KEY), wallet_password: pin });
-    await rememberPin(pin);
-    openWallet();
-    keepStorage();
+    await unlockWith(pin);
   } catch (err) {
-    $('unlock-msg').textContent = err.code === WRONG_PIN ? t('pin.wrong') : t('unlock.failed', { error: err.message });
+    unlockError(err);
   } finally {
     $('btn-unlock').disabled = false;
     $('pin-unlock').value = '';
   }
 };
 $('pin-unlock').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-unlock').click(); });
+$('btn-unlock-bio').onclick = async () => {
+  $('btn-unlock-bio').disabled = true;
+  $('unlock-msg').textContent = '';
+  try {
+    await unlockWith(await bioGetPin());
+  } catch (err) {
+    unlockError(err);
+  } finally {
+    $('btn-unlock-bio').disabled = false;
+  }
+};
 
 // New or restored wallet: words first, then a PIN, then ext_create_wallet encrypts and saves it.
 let pendingCreate = null;
@@ -268,11 +321,51 @@ $('btn-new').onclick = async () => {
   $('words').textContent = newMnemonic;
   show('newwords');
 };
+// Before the PIN: three words of the new phrase at random positions, so a phrase written down wrongly
+// (or not at all) is caught while it can still be shown again.
+let checkPositions = [];
+function labelWordCheck() {
+  checkPositions.forEach((p, i) => { if ($('check-' + i)) $('check-' + i).placeholder = t('check.word', { n: p + 1 }); });
+}
 $('btn-words-ok').onclick = () => {
+  const n = newMnemonic.split(' ').length;
+  const pos = [];
+  while (pos.length < 3) {
+    const p = crypto.getRandomValues(new Uint32Array(1))[0] % n;
+    if (pos.indexOf(p) < 0) pos.push(p);
+  }
+  checkPositions = pos.sort((a, b) => a - b);
+  const box = $('check-fields');
+  box.textContent = '';
+  checkPositions.forEach((p, i) => {
+    const inp = document.createElement('input');
+    inp.id = 'check-' + i;
+    inp.autocomplete = 'off';
+    inp.setAttribute('autocapitalize', 'off');
+    inp.spellcheck = false;
+    inp.style.marginTop = '8px';
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-check-ok').click(); });
+    box.append(inp);
+  });
+  labelWordCheck();
+  $('words').textContent = '';
+  $('check-msg').textContent = '';
+  show('checkwords');
+  $('check-0').focus();
+};
+$('btn-check-ok').onclick = () => {
+  const words = newMnemonic.split(' ');
+  if (!checkPositions.every((p, i) => $('check-' + i).value.trim().toLowerCase() === words[p]))
+    return ($('check-msg').textContent = t('check.wrong'));
   pendingCreate = { mnemonic: newMnemonic, creation_timestamp: Math.floor(Date.now() / 1000) };
   newMnemonic = null;
-  $('words').textContent = '';
+  checkPositions = [];
+  $('check-fields').textContent = '';
   askPin();
+};
+$('btn-check-back').onclick = () => {
+  $('words').textContent = newMnemonic;
+  show('newwords');
 };
 $('btn-restore-show').onclick = () => $('restore').classList.toggle('hidden');
 // restore.full_scan: measured on node.bytecoin.community, 0.8–1.9 KB per block, ≈1.94 million blocks since the
@@ -345,22 +438,66 @@ $('btn-qr').onclick = () => {
 };
 function hideQr() { $('qr-box').classList.add('hidden'); $('qr-img').textContent = ''; setQrButton(false); }
 
-async function closeWallet() {
-  clearInterval(pollTimer);
-  pinCheck = null;
-  startHeight = null;
+// Clears everything secret or half-done from the wallet screen (a soft lock keeps walletd open, see unlockWith).
+function hideSensitive() {
   $('backup-words').textContent = '';
-  $('backup').classList.add('hidden');
-  $('pinchange').classList.add('hidden');
-  $('export').classList.add('hidden');
+  for (const id of ['backup', 'pinchange', 'export', 'bio']) $(id).classList.add('hidden');
+  for (const id of ['pin-backup', 'pin-old', 'pin-new1', 'pin-new2', 'pin-export', 'export-pass1', 'export-pass2', 'pin-bio']) $(id).value = '';
   $('sec-msg').textContent = '';
   hideQr();
   stopScan();
-  try { await rpc('ext_close_wallet'); } catch (err) { log(err.message); }
-  scanning = false;
-  updateWakeLock();
+  resetSend(true);
+  sendMsg('');
+}
+let walletOpen = false, softLocked = false, closing = null;
+function closeWallet() {
+  if (closing) return closing;
+  walletOpen = false;
+  softLocked = false;
+  clearInterval(pollTimer);
+  pinCheck = null;
+  startHeight = null;
+  hideSensitive();
+  closing = (async () => {
+    try { await rpc('ext_close_wallet'); } catch (err) { log(err.message); }
+    scanning = false;
+    updateWakeLock();
+  })();
+  return closing.then(() => { closing = null; });
 }
 $('btn-lock').onclick = async () => { await closeWallet(); showUnlock(); };
+
+// ---- Auto-lock after N minutes without a tap or key press; time in the background or with the screen off counts.
+// While scanning it is a soft lock (scanning goes on behind the lock screen); otherwise walletd closes the wallet.
+const AUTOLOCK_KEY = 'aww-autolock';
+let autolockMin = 5, lastActivity = Date.now();
+try { const v = localStorage.getItem(AUTOLOCK_KEY); if (/^(0|1|5|15|60)$/.test(v || '')) autolockMin = Number(v); } catch (e) { /* private mode */ }
+$('autolock').value = String(autolockMin);
+$('autolock').onchange = () => {
+  autolockMin = Number($('autolock').value);
+  lastActivity = Date.now();
+  try { localStorage.setItem(AUTOLOCK_KEY, String(autolockMin)); } catch (e) { /* private mode */ }
+};
+['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) =>
+  document.addEventListener(ev, () => { lastActivity = Date.now(); }, { capture: true, passive: true }));
+async function checkAutoLock() {
+  if (!autolockMin || !walletOpen || softLocked || closing || Date.now() - lastActivity < autolockMin * 60000) return;
+  if (scanning) {
+    log('auto-lock: page locked, scanning goes on');
+    softLocked = true;
+    hideSensitive();
+    showUnlock();
+  } else {
+    log('auto-lock: wallet closed');
+    await closeWallet();
+    showUnlock();
+  }
+}
+setInterval(checkAutoLock, 5000);
+// timers barely run in the background: check at once when the page comes back, before anything is seen
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkAutoLock(); });
+window.addEventListener('pageshow', checkAutoLock);
+window.addEventListener('focus', checkAutoLock);
 
 // Removes the encrypted wallet file and its cache from IndexedDB (emscripten fetch stores them there).
 function deleteStoredFiles(walletFile) {
@@ -386,6 +523,7 @@ async function forget() {
   localStorage.removeItem(STORE_KEY);
   localStorage.removeItem(ADDR_KEY);
   localStorage.removeItem(MNEMONIC_PASSWORD_KEY);
+  localStorage.removeItem(BIO_KEY);
   show('setup');
 }
 $('btn-forget').onclick = forget;
@@ -413,7 +551,11 @@ $('btn-pin-change').onclick = async () => {
     await rpc('ext_set_password', { wallet_password: pin });
     await rememberPin(pin);
     $('pinchange').classList.add('hidden');
-    $('sec-msg').textContent = t('sec.pin_changed');
+    // the PIN kept for Face ID / fingerprint is the old one now
+    const hadBio = !!bioStored();
+    localStorage.removeItem(BIO_KEY);
+    renderBio();
+    $('sec-msg').textContent = t('sec.pin_changed') + (hadBio ? ' ' + t('bio.reset') : '');
   } catch (err) {
     $('sec-msg').textContent = err.message;
   }
@@ -654,6 +796,10 @@ $('btn-import').onclick = async () => {
 };
 
 async function openWallet() {
+  walletOpen = true;
+  softLocked = false;
+  lastActivity = Date.now();
+  renderBio();
   show('wallet');
   try {
     $('addr').textContent = (await rpc('get_addresses', {})).addresses[0];
@@ -695,6 +841,12 @@ async function refresh() {
   } finally {
     refreshing = false;
   }
+  // a soft lock lasts only while scanning: once synced, the wallet is closed for real
+  if (softLocked && walletOpen && !scanning) {
+    log('auto-lock: synced, wallet closed');
+    await closeWallet();
+    $('unlock-note').classList.add('hidden');
+  }
 }
 
 // ---- Keep the screen on while scanning (Screen Wake Lock API; phones pause the page when the screen goes off) ----
@@ -706,7 +858,7 @@ const TOUCH = navigator.maxTouchPoints > 0 || (window.matchMedia && matchMedia('
 let wakeLock = null, wakeBusy = false, scanning = false, wantAwake = false;
 try { wantAwake = localStorage.getItem(AWAKE_KEY) === '1'; } catch (e) { /* private mode */ }
 async function updateWakeLock() {
-  const need = wantAwake && scanning && document.visibilityState === 'visible' && !$('wallet').classList.contains('hidden');
+  const need = wantAwake && scanning && document.visibilityState === 'visible' && walletOpen;  // also behind a soft lock
   if (wakeBusy || !HAS_WAKE_LOCK || need === !!wakeLock) return;
   wakeBusy = true;
   try {
@@ -767,6 +919,7 @@ function resetSend(clear) {
   prepared = null;
   $('send-form').classList.remove('hidden');
   $('send-confirm').classList.add('hidden');
+  $('send-pin').value = '';
   $('btn-prepare').disabled = false;
   if (clear) { $('send-to').value = ''; $('send-amount').value = ''; $('send-subtract').checked = false; }
 }
@@ -893,6 +1046,8 @@ $('btn-prepare').onclick = async () => {
     $('c-fee').textContent = fmt(fee);
     $('c-total').textContent = fmt(sent + fee);
     $('send-form').classList.add('hidden');
+    $('send-pin').value = '';
+    renderBio();
     $('send-confirm').classList.remove('hidden');
     sendMsg(t('send.check'));
   } catch (err) {
@@ -901,9 +1056,32 @@ $('btn-prepare').onclick = async () => {
   }
 };
 $('btn-cancel').onclick = () => { resetSend(false); sendMsg(''); };
+// The PIN (or Face ID / fingerprint) again right before sending: an unlocked phone in someone else's hands
+// cannot pay. Checked against the in-memory digest, with the same wait after wrong tries as the lock screen.
 $('btn-send').onclick = async () => {
   if (!prepared) return;
-  $('btn-send').disabled = $('btn-cancel').disabled = true;
+  const pin = $('send-pin').value;
+  $('send-pin').value = '';
+  if (!pin) return sendMsg(t('send.pin_needed'), true);
+  await confirmAndSend(pin);
+};
+$('send-pin').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-send').click(); });
+$('btn-send-bio').onclick = async () => {
+  if (!prepared) return;
+  let pin;
+  try { pin = await bioGetPin(); } catch (err) { return sendMsg(err.shown ? err.message : t('bio.failed', { error: err.message }), true); }
+  await confirmAndSend(pin);
+};
+async function confirmAndSend(pin) {
+  const wait = pinWait();
+  if (wait) return sendMsg(t('pin.wait', { s: wait }), true);
+  if (!(await pinMatches(pin))) { pinWrong(); return sendMsg(t('pin.wrong'), true); }
+  wrongTries = 0;
+  await doSend();
+}
+async function doSend() {
+  if (!prepared) return;
+  $('btn-send').disabled = $('btn-cancel').disabled = $('btn-send-bio').disabled = true;
   sendMsg(t('send.sending'));
   try {
     await rpc('send_transaction', { binary_transaction: prepared.binary });
@@ -915,9 +1093,9 @@ $('btn-send').onclick = async () => {
     sendMsg(rpcErrorText(err), true);
     resetSend(false);
   } finally {
-    $('btn-send').disabled = $('btn-cancel').disabled = false;
+    $('btn-send').disabled = $('btn-cancel').disabled = $('btn-send-bio').disabled = false;
   }
-};
+}
 
 function renderTransfers(data) {
   const items = [];
@@ -939,6 +1117,133 @@ function renderTransfers(data) {
     ul.append(li);
   }
 }
+
+// ---- Face ID / Touch ID / fingerprint / Windows Hello: a passkey of this site with the PRF extension ----
+// The authenticator releases a 32-byte secret (PRF output for our random salt) only after it has checked the
+// user. That secret, through HKDF, encrypts the PIN with AES-GCM; this browser keeps only the passkey id, the
+// salt and the encrypted PIN. No server is involved: the signature itself is not used, only the PRF secret.
+// The PIN still works on its own. Changing the PIN or forgetting the wallet turns this off.
+const BIO_KEY = 'aww-bio';
+const HAS_WEBAUTHN = !!(window.isSecureContext && window.PublicKeyCredential && navigator.credentials && navigator.credentials.create);
+let bioAvailable = false;
+function b64(buf) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buf))); }
+function unb64(s) { return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); }
+function bioStored() {
+  try { const s = JSON.parse(localStorage.getItem(BIO_KEY)); return s && s.id && s.salt && s.iv && s.data ? s : null; } catch (e) { return null; }
+}
+function renderBio() {
+  const on = !!bioStored();
+  $('bio-box').classList.toggle('hidden', !bioAvailable);
+  $('btn-bio-show').classList.toggle('hidden', on);
+  $('btn-bio-off').classList.toggle('hidden', !on);
+  if (on) $('bio').classList.add('hidden');
+  $('btn-unlock-bio').classList.toggle('hidden', !(on && HAS_WEBAUTHN));
+  $('btn-send-bio').classList.toggle('hidden', !(on && HAS_WEBAUTHN));
+}
+async function bioKey(secret) {
+  const base = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('amethyst-web-wallet pin v1') },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+function bioCancelled(err) { return err && (err.name === 'NotAllowedError' || err.name === 'AbortError'); }
+async function bioSecret(id, salt) {
+  let a;
+  try {
+    a = await navigator.credentials.get({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: 'public-key', id }],
+      userVerification: 'required', timeout: 120000, extensions: { prf: { eval: { first: salt } } },
+    } });
+  } catch (err) {
+    throw bioCancelled(err) ? userError(t('bio.cancelled')) : userError(t('bio.failed', { error: err.message }));
+  }
+  const r = a && a.getClientExtensionResults().prf;
+  if (!r || !r.results || !r.results.first) throw userError(t('bio.no_prf'));
+  return r.results.first;
+}
+async function bioGetPin() {
+  const s = bioStored();
+  if (!s) throw userError(t('bio.no_prf'));
+  const secret = await bioSecret(unb64(s.id), unb64(s.salt));
+  try {
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(s.iv) }, await bioKey(secret), unb64(s.data));
+    return new TextDecoder().decode(plain);
+  } catch (err) {
+    throw userError(t('bio.stale'));
+  }
+}
+async function bioEnable(pin) {
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  const addr = localStorage.getItem(ADDR_KEY) || 'bcn';
+  let cred;
+  try {
+    cred = await navigator.credentials.create({ publicKey: {
+      rp: { name: 'Amethyst Web Wallet' },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'BCN ' + addr.slice(0, 12) + '…', displayName: 'BCN wallet ' + addr.slice(0, 12) + '…' },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+      timeout: 120000,
+      extensions: { prf: { eval: { first: salt } } },
+    } });
+  } catch (err) {
+    throw bioCancelled(err) ? userError(t('bio.cancelled')) : userError(t('bio.failed', { error: err.message }));
+  }
+  const ext = cred.getClientExtensionResults().prf || {};
+  if (!ext.enabled && !ext.results) throw userError(t('bio.no_prf'));
+  // some authenticators give the PRF output only when signing in, not when the passkey is made: ask once more
+  const secret = (ext.results && ext.results.first) || await bioSecret(cred.rawId, salt);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await bioKey(secret), new TextEncoder().encode(pin));
+  localStorage.setItem(BIO_KEY, JSON.stringify({ id: b64(cred.rawId), salt: b64(salt), iv: b64(iv), data: b64(data) }));
+}
+$('btn-bio-show').onclick = () => { $('bio').classList.toggle('hidden'); $('pin-bio').value = ''; $('sec-msg').textContent = ''; };
+$('btn-bio-on').onclick = async () => {
+  const pin = $('pin-bio').value;
+  $('pin-bio').value = '';
+  if (!(await pinMatches(pin))) return ($('sec-msg').textContent = t('pin.wrong'));
+  $('btn-bio-on').disabled = true;
+  $('sec-msg').textContent = '';
+  try {
+    await bioEnable(pin);
+    log('face id / fingerprint unlock: on');
+    $('sec-msg').textContent = t('bio.on_done');
+  } catch (err) {
+    $('sec-msg').textContent = err.shown ? err.message : t('bio.failed', { error: err.message });
+  } finally {
+    $('btn-bio-on').disabled = false;
+    renderBio();
+  }
+};
+$('btn-bio-off').onclick = () => {
+  localStorage.removeItem(BIO_KEY);
+  log('face id / fingerprint unlock: off');
+  renderBio();
+  $('sec-msg').textContent = t('bio.off_done');
+};
+if (HAS_WEBAUTHN && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) {
+  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+    .then((ok) => { bioAvailable = !!ok; renderBio(); }).catch(() => {});
+}
+
+// ---- Version: shown at the bottom; build.txt on the site says which version it serves now ----
+// An installed app can stay open for days without reloading; then it offers to reload once the site is newer.
+function renderFoot() { $('ver').textContent = t('foot.version', { v: APP_VERSION }); }
+let versionCheckedAt = 0;
+async function checkVersion() {
+  if (Date.now() - versionCheckedAt < 10 * 60000) return;
+  versionCheckedAt = Date.now();
+  try {
+    const r = await fetch('build.txt', { cache: 'no-store' });
+    if (!r.ok) return;
+    const m = /^version=(\d+)\s*$/m.exec(await r.text());
+    if (m && Number(m[1]) > Number(APP_VERSION)) {
+      log('the site has version ' + m[1] + ', this page is ' + APP_VERSION);
+      $('update').classList.remove('hidden');
+    }
+  } catch (err) { /* offline */ }
+}
+$('btn-reload').onclick = () => location.reload();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 
 // Install hint: iOS has no install prompt (Share → Add to Home Screen); Chrome/Edge fire beforeinstallprompt.
 // Hidden when already running as an installed app, or after "Not now" (remembered in this browser).
@@ -1000,13 +1305,15 @@ function initLangMenu() {
       setEngine(engineKey);
       renderNodeCur();
       renderInstall();
+      renderFoot();
+      labelWordCheck();
       if (!$('wallet').classList.contains('hidden')) refresh();
     });
   };
 }
 // The texts and the node check load in parallel; walletd starts once both are done.
 engineKey = 'finding';
-I18N_READY.then(() => { setEngine(engineKey); renderNodeCur(); renderInstall(); });
+I18N_READY.then(() => { setEngine(engineKey); renderNodeCur(); renderInstall(); renderFoot(); checkVersion(); });
 Promise.all([I18N_READY, chooseNode()]).then((r) => {
   initLangMenu();
   setEngine(engineKey);

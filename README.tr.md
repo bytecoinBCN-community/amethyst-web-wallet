@@ -43,9 +43,13 @@ Telefonlar arka plandaki web uygulamalarını duraklatır: tarama yalnızca uygu
 - 6 haneli bir PIN, kopyalanmış bir tarayıcı profiline karşı çevrimdışı saldırıya dayanmaz. Kilidi açık bir cihaza gelişigüzel erişime karşı korur, kötü amaçlı yazılımlara karşı değil. Daha büyük tutarlar için daha uzun bir PIN kullanın.
 - **Yedek dosyası** (`.amwbackup`, [biçim](docs/amwbackup-format.md)): ifade, oluşturma tarihi, adres sayısı ve cüzdan eşitlenmişse zirvenin 10 blok altındaki bir bloktaki durumu (bakiye, harcanmamış çıktılar, geçmiş, ilk ödemenin tarihi). Ayrı bir parolayla (en az 10 karakter) şifrelenir: AES-256-GCM, anahtar 600.000 yinelemeli PBKDF2-HMAC-SHA256 ile türetilir. Ondan geri yükleme yalnızca ilk ödemeden itibaren tarar (ödeme yoksa yedek tarihinden): ifadeden saatler yerine saniyeler. Bir ifade parolasıyla (BIP39 passphrase) içe aktarılan cüzdanlar bu şekilde kaydedilemez, çünkü walletd bu parolayı geri vermez.
 - Cüzdan önbelleği (bakiye ve geçmiş, harcama anahtarları yok) şifrelenmez.
+- **Otomatik kilit:** 5 dakika dokunma veya tuşa basma olmazsa (*Güvenlik* bölümünde 1, 5, 15, 60 dakika ya da asla); başka bir uygulamada veya ekran kapalıyken geçen süre de sayılır. Cüzdan hâlâ tararken yalnızca sayfa kilitlenir ve tarama sürer; eşitlendikten sonra walletd cüzdanı kapatır ve anahtarları bellekten siler.
+- **Her ödemeden önce PIN.** Onay adımı PIN'i tekrar ister (veya Face ID / parmak izi), böylece başkasının elindeki kilidi açık telefon ödeme yapamaz. Art arda üç yanlış PIN'den sonra her yeni deneme daha uzun bekler (en fazla bir dakika).
+- **Face ID / Touch ID / parmak izi / Windows Hello (isteğe bağlı).** Bu sitenin WebAuthn PRF uzantılı geçiş anahtarı (passkey), cihaz kullanıcıyı doğruladıktan sonra bir sır verir; bu sır (HKDF → AES-256-GCM) bu tarayıcıda saklanan PIN'i şifreler. Sunucu yoktur. PIN çalışmaya devam eder; PIN'i değiştirmek veya cüzdanı unutmak bu özelliği kapatır. PRF destekli bir tarayıcı gerekir (örneğin iOS 18+ Safari, Android'de güncel Chrome); PRF yoksa etkinleştirirken bir uyarı çıkar ve PIN kullanılır.
+- **İfade doğrulama.** Yeni cüzdan, ifadenin rastgele konumlardaki üç kelimesi geri yazıldıktan sonra kaydedilir.
 - Content-Security-Policy: yalnızca bu sitenin betikleri, satır içi betik yok; `unsafe-eval` Emscripten/embind bağlama kodu için gereklidir.
 - Kullandığınız düğüm IP adresinizi ve hangi blokları istediğinizi görür. Bu önemliyse kendi düğümünüzü kullanın.
-- Denetlenmedi. Kodu okuyun, az: [`app.js`](app.js) (~900 satır), [`i18n.js`](i18n.js) ve yama.
+- Denetlenmedi. Kodu okuyun, az: [`app.js`](app.js) (~1300 satır), [`i18n.js`](i18n.js) ve yama.
 
 ## İkili dosyaları doğrulama
 
@@ -57,6 +61,8 @@ sha256sum build/out/*
 ```
 
 ve [`SHA256SUMS`](SHA256SUMS) ile karşılaştırın (normal derleme, `legacy/` ve masaüstü içe aktarma modülü). Betik [bytecoinBCN-community/bytecoin](https://github.com/bytecoinBCN-community/bytecoin) deposunu `v3.5.1` etiketinde klonlar, `build/patches/*.patch` yamalarını uygular ve Docker'da derler (`emscripten/emsdk:3.1.64`, `ubuntu:24.04` içinden Boost 1.83 başlıkları; içe aktarma modülü ayrıca emsdk'nin sqlite.org'dan indirip hash ile doğruladığı SQLite 3.39.0'ı kullanır). git, Docker ve internet erişimi gerekir.
+
+Sayfa sürümünü en altta gösterir; sitedeki [`build.txt`](build.txt) sitenin şu an hangi sürümü sunduğunu söyler (uzun süre açık kalan yüklü uygulama, sitede daha yeni sürüm olduğunda yeniden yüklemeyi önerir). `python3 tools/check-site.py https://<site>` sitenin her dosyasını indirip bu depoyla karşılaştırır ve yanlış `.wasm` türünü veya önbellek başlıklarını bildirir.
 
 ## Barındırma
 
@@ -84,6 +90,8 @@ HTTPS'li her statik barındırma çalışır: depo kökündeki dosyalar sitenin 
 | `build/` | Yeniden üretilebilir derleme: `build.sh`, `emcc_build.sh`, `patches/` |
 | `tools/serve.py` | İsteğe bağlı düğüm proxy'si olan yerel sunucu |
 | `tools/check-lang.py` | Tüm dil dosyalarının aynı anahtar ve yer tutuculara sahip olduğunu kontrol eder |
+| `build.txt` | Sitenin sürümü (sayfanın altında gösterilir) |
+| `tools/check-site.py` | Yayındaki siteyi bu depoyla dosya dosya karşılaştırır |
 | `docs/amwbackup-format.md` | Yedek dosyası biçimi |
 
 ## Sınırlamalar

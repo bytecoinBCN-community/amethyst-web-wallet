@@ -43,9 +43,13 @@ Trang là một ứng dụng cài được (PWA): mở toàn màn hình từ bi�
 - PIN 6 chữ số không chống được tấn công ngoại tuyến vào một hồ sơ trình duyệt bị sao chép. Nó bảo vệ trước việc ai đó tình cờ dùng thiết bị đang mở khóa, không bảo vệ trước phần mềm độc hại. Với số tiền lớn hơn, hãy dùng PIN dài hơn.
 - **Tệp sao lưu** (`.amwbackup`, [định dạng](docs/amwbackup-format.md)): cụm từ, ngày tạo, số địa chỉ và, nếu ví đã đồng bộ, trạng thái của ví tại khối thấp hơn đỉnh 10 khối (số dư, đầu ra chưa tiêu, lịch sử, ngày thanh toán đầu tiên). Tệp được mã hóa bằng một mật khẩu riêng (ít nhất 10 ký tự): AES-256-GCM, khóa được dẫn xuất bằng PBKDF2-HMAC-SHA256 với 600.000 vòng lặp. Khôi phục từ tệp chỉ quét từ khoản thanh toán đầu tiên (hoặc từ ngày sao lưu nếu chưa có thanh toán): vài giây thay vì hàng giờ từ cụm từ. Ví được nhập với mật khẩu cụm từ (BIP39 passphrase) không thể lưu theo cách này, vì walletd không trả lại mật khẩu đó.
 - Bộ nhớ đệm của ví (số dư và lịch sử, không có khóa chi tiêu) không được mã hóa.
+- **Tự động khóa** sau 5 phút không chạm hay nhấn phím (1, 5, 15, 60 phút hoặc không bao giờ, trong mục *Bảo mật*); thời gian ở ứng dụng khác hoặc khi tắt màn hình cũng được tính. Khi ví vẫn đang quét, chỉ trang bị khóa và việc quét tiếp tục; sau khi đồng bộ, walletd đóng ví và xóa khóa khỏi bộ nhớ.
+- **PIN trước mỗi lần thanh toán.** Bước xác nhận hỏi lại PIN (hoặc Face ID / vân tay), nên điện thoại đang mở khóa trong tay người khác không thể thanh toán. Sau ba lần nhập sai PIN liên tiếp, mỗi lần thử tiếp theo phải chờ lâu hơn (tối đa một phút).
+- **Face ID / Touch ID / vân tay / Windows Hello (tùy chọn).** Khóa truy cập (passkey) của trang này với tiện ích WebAuthn PRF chỉ cấp một bí mật sau khi thiết bị đã xác minh người dùng; bí mật đó (HKDF → AES-256-GCM) mã hóa PIN được lưu trong trình duyệt này. Không có máy chủ nào tham gia. PIN vẫn dùng được; đổi PIN hoặc xóa ví sẽ tắt tính năng này. Cần trình duyệt hỗ trợ PRF (ví dụ Safari trên iOS 18+, Chrome mới trên Android); không có PRF thì khi bật sẽ hiện thông báo và dùng PIN.
+- **Kiểm tra cụm từ.** Ví mới chỉ được lưu sau khi nhập lại ba từ của cụm từ ở các vị trí ngẫu nhiên.
 - Content-Security-Policy: chỉ chạy script từ trang này, không có script nội tuyến; `unsafe-eval` là bắt buộc với mã kết nối Emscripten/embind.
 - Nút bạn dùng thấy địa chỉ IP của bạn và các khối bạn yêu cầu. Nếu điều này quan trọng, hãy dùng nút riêng.
-- Chưa được kiểm toán. Hãy đọc mã, không nhiều: [`app.js`](app.js) (~900 dòng), [`i18n.js`](i18n.js) và bản vá.
+- Chưa được kiểm toán. Hãy đọc mã, không nhiều: [`app.js`](app.js) (~1300 dòng), [`i18n.js`](i18n.js) và bản vá.
 
 ## Kiểm tra các tệp nhị phân
 
@@ -57,6 +61,8 @@ sha256sum build/out/*
 ```
 
 rồi so với [`SHA256SUMS`](SHA256SUMS) (bản dựng thường, `legacy/` và mô-đun nhập ví máy tính). Script sao chép [bytecoinBCN-community/bytecoin](https://github.com/bytecoinBCN-community/bytecoin) tại thẻ `v3.5.1`, áp dụng `build/patches/*.patch` và biên dịch trong Docker (`emscripten/emsdk:3.1.64`, header Boost 1.83 từ `ubuntu:24.04`; mô-đun nhập còn dùng SQLite 3.39.0 do emsdk tải từ sqlite.org và kiểm tra bằng hash). Cần git, Docker và truy cập internet.
+
+Trang hiển thị phiên bản ở cuối; [`build.txt`](build.txt) trên trang cho biết trang đang phục vụ phiên bản nào (ứng dụng đã cài để mở lâu sẽ đề nghị tải lại khi trang có bản mới hơn). `python3 tools/check-site.py https://<trang>` tải từng tệp của trang, so sánh với kho mã này và báo kiểu `.wasm` hoặc header bộ nhớ đệm sai.
 
 ## Hosting
 
@@ -84,6 +90,8 @@ Mọi hosting tĩnh có HTTPS đều dùng được: các tệp ở thư mục g
 | `build/` | Biên dịch có thể tái lập: `build.sh`, `emcc_build.sh`, `patches/` |
 | `tools/serve.py` | Máy chủ cục bộ với proxy tới nút (tùy chọn) |
 | `tools/check-lang.py` | Kiểm tra mọi tệp ngôn ngữ có cùng khóa và chỗ giữ |
+| `build.txt` | Phiên bản của trang (hiển thị ở cuối trang) |
+| `tools/check-site.py` | So sánh trang đã triển khai với kho mã này theo từng tệp |
 | `docs/amwbackup-format.md` | Định dạng tệp sao lưu |
 
 ## Hạn chế
